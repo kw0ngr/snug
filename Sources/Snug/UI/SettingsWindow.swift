@@ -80,7 +80,11 @@ struct ScreensPage: View {
                 } label: {
                     SettingLabel("设为主屏", detail: "常驻并作为 Mac 的主屏", tile: MacTokens.IconTile.mainScreen)
                 }
-                Toggle(isOn: Binding(get: { state.config.keepDockOff }, set: intents.setKeepDockOff)) {
+                // 方法引用直接当 Binding 的 set，Swift 6.3.3 会生成 IRGen 崩掉的重抽象 thunk（swiftlang/swift#88027）
+                let setKeepDockOff: @isolated(any) @Sendable (Bool) -> Void = { @MainActor on in
+                    intents.setKeepDockOff(on)
+                }
+                Toggle(isOn: Binding(get: { state.config.keepDockOff }, set: setKeepDockOff)) {
                     SettingLabel("程序坞不移入 Snug 屏幕", detail: "留在本机屏幕 · 设为主屏的屏幕除外", tile: MacTokens.IconTile.dock)
                 }
                 .toggleStyle(.switch)
