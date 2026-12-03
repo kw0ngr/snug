@@ -7,7 +7,8 @@
 // - App 级的动作在这里：打开、新建窗口时等新窗口出来再放；退出 App 前先把它在所有屏上的窗口放回原位；
 //   退出 App、关窗口的请求发出之后不占着队等结果（Electron 类 App 退出要五六秒，「要存储吗」要等人回答），
 //   另起一个盯着，期间别的动作照做；盯到对话框时再排进队把它放上发起的那块屏
-// - 共用的账：字号簿、留下的账（DeskEnvironment）；启动时按各屏的还原账还原（recover），等窗口回来再还（checkReturns）
+// - 共用的账：字号簿、留下的账（DeskEnvironment）；启动时按各屏的还原账还原（recover），等窗口回来再还（checkReturns），
+//   放不回去的醒了再放（repayPending）
 import CoreGraphics
 import Foundation
 
@@ -34,6 +35,8 @@ public final class DeskSet {
 
     /// 屏幕配置一变，过这么久再检查一次（等系统折腾完）
     static let recheckDelay: TimeInterval = 1.5
+    /// 放不回去的窗口隔这么久再试一次。锁屏期间辅助功能一直够不着，不能每两秒刷一条日志
+    static let repayBackoff: TimeInterval = 15
     /// 等新窗口出来时隔多久问一次（实测一次不到 1 毫秒）
     static let windowPoll: TimeInterval = 0.1
     /// 冷启动最多等多久出窗口（实测 ChatGPT 6.6 秒，更重的 App 更慢）；唤回、新建窗口实测都在 0.3 秒内，等 10 秒
@@ -76,6 +79,8 @@ public final class DeskSet {
     private var dismissTickets: [ScreenID: DeskCore.Ticket] = [:]
     private var reshapeTickets: [ScreenID: DeskCore.Ticket] = [:]
     private var switchTickets: [ScreenID: DeskCore.Ticket] = [:]
+    /// 这一轮还没到再试放回的时间。醒了清掉，不等满
+    private var repayNotBefore: TimeInterval = 0
 
     public init(displays: any VirtualDisplays, windows: any WindowControl, apps: any AppControl, arrangement: any DisplayArrangement,
                 timeline: any Timeline = SystemTimeline(), paths: SnugPaths, defaultZoom: ZoomSteps = ZoomSteps()) {
@@ -278,11 +283,12 @@ public final class DeskSet {
     }
 
     /// 把这个窗口放上这块屏（触摸模式原来那个先放回原位）。正在退出的 App 的窗口不放：它退完会记住屏上那个窄位置。
-    /// 窗口正放在别的屏上就转过来；桌面模式只把窗口挪过来，不铺满、不调字号
+    /// 窗口正放在别的屏上就转过来；桌面模式只把窗口挪过来，不铺满、不调字号。
+    /// 触摸模式从资源库点来的：列表留在点下去的地方，新窗口铺好再收，不整屏换成「正在打开」
     public func pull(_ window: WindowInfo, on id: ScreenID) {
         guard !state.quitting.contains(window.key.pid) else { return Log.info("\(window.app) 正在退出，不放 \(window.label)") }
         guard let desk = desks[id] else { return }
-        let ticket = desk.begin(.placing(window))
+        let ticket = desk.begin(.choosing(window))
         lane.run { await desk.perform(ticket) { await self.place(window, on: desk) } }
     }
 
@@ -591,10 +597,11 @@ public final class DeskSet {
 
     // MARK: 定期和屏幕变化
 
-    /// 屏幕配置变了（插拔外接屏、系统改模式、Snug 自己换档、撤掉的屏真下线了）：过一会儿检查各块屏还是不是该用的那一档、
-    /// 窗口还铺不铺满；撤屏没办完的接着办
+    /// 屏幕配置变了（插拔外接屏、系统改模式、Snug 自己换档、撤掉的屏真下线了、睡着的屏醒了）：过一会儿检查各块屏还是不是该用的那一档、
+    /// 窗口还铺不铺满；撤屏没办完的接着办。屏已经没了也要再试放回：断连时辅助功能够不着，窗口还停在手机尺寸上
     public func displaysChanged() {
         settleDisplays()
+        repayOnWake()
         guard desks.values.contains(where: { screens.display($0.id) != nil }) else { return }
         recheckGeneration += 1
         let generation = recheckGeneration
@@ -642,6 +649,75 @@ public final class DeskSet {
         watcher.unwatchAll()
         state.quitting = []
         state.closing = []
+    }
+
+    /// 上次没放回去的窗口再试一次。远程进行中、退避没到、正在做别的动作时什么都不做。
+    /// 设为主屏的、正在预览的、屏上正放着的不动；提前准备的屏上没放回去的再放一次
+    public func repayPending() {
+        guard !screens.isRemote, timeline.now >= repayNotBefore,
+              desks.values.allSatisfy({ $0.state.work == nil }) else { return }
+        lane.runCoalesced("repay") { await self.repayNow(forced: false) }
+    }
+
+    /// 显示器醒了（屏幕配置变了）：上一轮可能刚因为锁屏失败并进入退避，这一轮不等
+    private func repayOnWake() {
+        repayNotBefore = 0
+        guard !screens.isRemote else { return }
+        lane.run { await self.repayNow(forced: true) }
+    }
+
+    private func repayNow(forced: Bool) async {
+        guard !screens.isRemote, forced || timeline.now >= repayNotBefore,
+              desks.values.allSatisfy({ $0.state.work == nil }) else { return }
+        let ids = PlacedRecords(paths: env.paths).screens()
+        guard !ids.isEmpty else { return }
+        var retried: Set<ScreenID> = []
+        var stuck = false
+        for id in ids {
+            if await repay(id, retried: &retried) { stuck = true }
+        }
+        // 还欠着就歇一会儿。锁屏期间辅助功能一直够不着，不能每两秒刷一条「缩不回字号」
+        if stuck { repayNotBefore = timeline.now + Self.repayBackoff }
+    }
+
+    /// 返回这一笔是不是还欠着。屏还在、窗口还算放着的，只重试提前准备且不是主屏的；
+    /// 屏没了（断连撤掉的）按账放回，桌面模式一个窗口一笔也走这条
+    private func repay(_ id: ScreenID, retried: inout Set<ScreenID>) async -> Bool {
+        if let desk = desks[id] {
+            guard !desk.held.isEmpty else { return await putBackRecord(id) }
+            guard repayable(desk.id) else { return false }
+            if retried.insert(desk.id).inserted { await desk.returnAll() }
+            return !desk.held.isEmpty
+        }
+        if let (screen, window) = Self.broughtWindow(id), let desk = desks[screen], desk.held.contains(window) {
+            guard repayable(desk.id) else { return false }
+            if retried.insert(desk.id).inserted { await desk.returnAll() }
+            return desk.held.contains(window)
+        }
+        return await putBackRecord(id)
+    }
+
+    /// 提前准备、又不是设为主屏的：远程结束时本该归位，没归位的可以再试。
+    /// 设为主屏的留着接着用；预览和正用着的屏不能把人正在看的窗口拽走
+    private func repayable(_ id: ScreenID) -> Bool {
+        guard let wish = wishes.first(where: { $0.id == id }) else { return false }
+        return wish.prepared && !wish.main
+    }
+
+    /// 按这一份账放回。返回还是没放成
+    private func putBackRecord(_ id: ScreenID) async -> Bool {
+        let touch = (desks[id] as? TouchDesk) ?? TouchDesk(id: id, env: env, zoomGroup: .phone)
+        return await touch.putBackLeftover() != nil
+    }
+
+    /// 桌面模式的账文件名是「屏 id~pid-窗口号」（见 SnugPaths.broughtRecord）。认不出就当普通的一份账
+    private static func broughtWindow(_ id: ScreenID) -> (ScreenID, WindowKey)? {
+        guard let mark = id.rawValue.lastIndex(of: "~") else { return nil }
+        let screen = ScreenID(String(id.rawValue[..<mark]))
+        let rest = id.rawValue[id.rawValue.index(after: mark)...]
+        let parts = rest.split(separator: "-", maxSplits: 1)
+        guard parts.count == 2, let pid = Int32(parts[0]), let wid = UInt32(parts[1]), !screen.rawValue.isEmpty else { return nil }
+        return (screen, WindowKey(pid: pid, id: wid))
     }
 
     /// 定期调用、屏幕配置一变也调用：撤屏后屏真下线了，就放回窗口、设回别的屏；远程中撤过屏的，

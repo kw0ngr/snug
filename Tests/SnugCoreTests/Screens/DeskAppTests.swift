@@ -60,7 +60,7 @@ struct DeskAppTests {
         #expect(all.last == .some(nil))
         #expect(!all.dropLast().contains { $0 == nil })
         let opened = try #require(all.firstIndex(of: .placing(window)))
-        let next = try #require(all.firstIndex(of: .placing(finder)))
+        let next = try #require(all.firstIndex(of: .choosing(finder)))
         #expect(opened < next)
         #expect(rig.desk.state.placed?.window == finder)
     }

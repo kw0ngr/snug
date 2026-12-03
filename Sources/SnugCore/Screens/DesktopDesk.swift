@@ -99,7 +99,7 @@ final class DesktopDesk: Desk {
     /// 看上去像挪走了；用户自己挪走的，定期核对时已经销了
     func vacate() async {
         await returnAll()
-        brought = [:]
+        // 放回去的 returnAll 已经从 brought 拿掉。放不回去的留着，清场时不算用户自己留在屏上的
         setNotice(nil)
     }
 

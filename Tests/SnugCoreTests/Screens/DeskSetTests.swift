@@ -331,6 +331,46 @@ struct DeskSetTests {
         #expect(rig.set.state.desks[second]?.screen == .failed)
     }
 
+    @Test("桌面模式正放着的窗口：再试放回时留在这块屏上")
+    func repayLeavesWindowOnLiveDesktop() async throws {
+        let rig = try Rig()
+        var wish = rig.desk.wish
+        wish.behavior = .desktop
+        rig.set.setWishes([wish])
+        await rig.set.idle()
+        rig.set.pull(finder, on: wish.id)
+        await rig.set.idle()
+        let onScreen = try #require(rig.windows.window(finder.key)?.frame)
+        #expect(rig.brought(finder, on: wish.id) != nil)
+        #expect(onScreen != finderHome)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(finder.key)?.frame == onScreen)
+        #expect(rig.brought(finder, on: wish.id) != nil)
+    }
+
+    @Test("桌面模式撤屏时挪不回去：之后再试，放回原位")
+    func repayDesktopWindowAfterRemoval() async throws {
+        let rig = try Rig()
+        var wish = rig.desk.wish
+        wish.behavior = .desktop
+        rig.set.setWishes([wish])
+        await rig.set.idle()
+        rig.set.pull(finder, on: wish.id)
+        await rig.set.idle()
+        rig.windows.blockMoves()
+        rig.timeline.advance(10)
+        rig.set.setWishes([])
+        await rig.set.idle()
+        #expect(rig.brought(finder, on: wish.id) != nil)
+        #expect(rig.windows.window(finder.key)?.frame != finderHome)
+        rig.windows.blockMoves(false)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(rig.brought(finder, on: wish.id) == nil)
+    }
+
     @Test("加屏时 macOS 把留着的 Snug 屏也挪开了：那块屏上的窗口按它挪过的距离放回，不推回旧坐标")
     func followsNudgedSnugScreen() async throws {
         let rig = try Rig()
@@ -837,6 +877,20 @@ struct DeskSetTests {
         #expect(rig.windows.window(memo.key)?.frame == FakeDisplays.main.centered(memoFrame.size))
     }
 
+    @Test("提前准备的屏，远程结束时没放回去：之后再试，放回原位并缩回字号，用户自己开的不再挪")
+    func preparedScreenRepaysStuckWindow() async throws {
+        let rig = try Rig()
+        let (memo, memoFrame, _) = try await preparedSessionEnds(rig) { rig.windows.blockZoom() }
+        rig.windows.blockZoom(false)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.record == nil)
+        #expect(rig.placed(on: .phone) == nil)
+        #expect(rig.windows.window(memo.key)?.frame == FakeDisplays.main.centered(memoFrame.size))
+    }
+
     @Test("提前准备的屏，远程结束：窗口放上来时换宽了一档的屏，归位后换回基准宽度")
     func preparedScreenRestoresWidth() async throws {
         let rig = try Rig()
@@ -897,6 +951,21 @@ struct DeskSetTests {
         #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
     }
 
+    @Test("预览自测的屏：之后再试放回也不动（开发者正看着）")
+    func previewNotRepaid() async throws {
+        let rig = try Rig()
+        rig.set.setWishes([rig.desk.wish])
+        await rig.set.idle()
+        rig.desk.setRemote(true)
+        await rig.pull(ghostty)
+        rig.desk.setRemote(false)
+        await rig.set.idle()
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.placed(on: .phone) == ghostty)
+        #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
+    }
+
     @Test("提前准备的屏，远程结束后又连上（同一拍里）：屏上的窗口留给这一次，不归位")
     func preparedScreenReconnects() async throws {
         let rig = try Rig()
@@ -949,6 +1018,11 @@ struct DeskSetTests {
         #expect(rig.record(of: second)?.window == xcode.key)
         #expect(rig.windows.window(xcode.key)?.frame == filled)
         #expect(!rig.journal.all.contains { $0.hasPrefix("move 50") })
+        // 醒了再试也不归位：这块是设为主屏的，断连后接着用
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(xcode.key)?.frame == filled)
+        #expect(rig.record(of: second)?.window == xcode.key)
         // 取消设为主屏、没人远程：这块屏撤掉，窗口这时才放回原处
         rig.timeline.advance(10)
         rig.set.setWishes([])

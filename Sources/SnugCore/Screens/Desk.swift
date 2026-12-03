@@ -1,7 +1,7 @@
 // 一块屏上的事，每块屏一个，按屏幕模式分两种：TouchDesk（触摸）、DesktopDesk（桌面），两种共用的在 DeskCore。
 // DeskSet 经这里管它们；只属于一种模式的动作（触摸的小横条、字号，桌面的「切换」「还原」）才认具体是哪种。
 // 隔离：只动 Snug 放上来、挪过来的窗口。每一处改动先记账再动手，还原成功才销账；没销的账（Snug 崩溃、App 卡住没放成）
-// 在下次启动（DeskSet.recover）按账还原，不会被新的记录盖掉。窗口在 Snug 之外没了，账转成留下的账（LeftBehind），它回来时再还。
+// 在下次启动（DeskSet.recover）或醒了（DeskSet.repayPending）按账还原，不会被新的记录盖掉。窗口在 Snug 之外没了，账转成留下的账（LeftBehind），它回来时再还。
 // 不建屏、不撤屏；换档经 ScreenSet。方法都在 DeskSet 的队里调用，一个做完再做下一个
 import Foundation
 
@@ -25,7 +25,7 @@ protocol Desk: AnyObject {
     func verify() async
     /// 远程结束、屏留着（提前准备的屏）：放回窗口。放不回去的（App 卡住）照旧算着、账照旧留着，下次远程接着用或再放
     func returnAll() async
-    /// 屏要撤了、要换模式了：放回窗口，屏上不再算有窗口；放不回去的留着账，下次启动再放
+    /// 屏要撤了、要换模式了：放回窗口。放回去的不再算放着；放不回去的留着（清场时不动），醒了或下次启动再放
     func vacate() async
     /// 设主屏、取消主屏时系统在原主屏和新主屏之间整体互换窗口（V11）：这块屏留着，Snug 放上来、挪过来的窗口却被换去了别的屏，挪回来
     func reclaimSwapped() async

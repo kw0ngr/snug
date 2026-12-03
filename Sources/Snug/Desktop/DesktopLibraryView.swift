@@ -457,7 +457,7 @@ extension DeskWork {
     var desktopText: String {
         switch self {
         case .opening(let app): "正在打开 \(app.name)…"
-        case .placing(let window): "正在移动 \(window.app) 的窗口…"
+        case .placing(let window), .choosing(let window): "正在移动 \(window.app) 的窗口…"
         case .puttingBack: "正在还原…"
         case .reshaping: "正在调整屏幕比例…"
         case .switching(let behavior): "正在切换到\(behavior.title)模式…"

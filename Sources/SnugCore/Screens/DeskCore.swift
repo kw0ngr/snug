@@ -149,16 +149,22 @@ final class DeskCore {
 
     /// 按记录放回：缩回字号（窗口还在屏上、还是它 App 的当前窗口；缩完马上记账）→ 在屏上进了全屏的先退出 → 挪回原位 →
     /// 原来全屏的恢复全屏、原来最小化的再最小化。放回了就销账、窗口确实没了就转成留下的账，返回 nil；
-    /// 窗口还在却缩不回、挪不动（App 没响应、没有权限）就留着记录（下次放窗口或下次启动再放），返回留下的这条
+    /// 窗口还在却缩不回、挪不动（App 没响应、没有权限、显示器睡着）就留着记录
+    /// （下次放窗口、下次启动，或醒了再放，见 DeskSet.repayPending），返回留下的这条。
+    /// adjustZoom 为 false：字号是工作区或整个 App 共用的，换它自己的另一个窗口时不缩，级数由新窗口的账接着记。
+    /// settleLedger 为 false：先别销账，等新账写上去再盖掉；中途没写成，这份账还在
     @discardableResult
-    func putBack(_ record: PlacedRecord, from ledger: RestoreRecord<PlacedRecord>, restoringState: Bool = true) async -> PlacedRecord? {
+    func putBack(_ record: PlacedRecord, from ledger: RestoreRecord<PlacedRecord>, restoringState: Bool = true,
+                 adjustZoom: Bool = true, settleLedger: Bool = true) async -> PlacedRecord? {
         var record = record
         let zoom = record.zoom
-        if zoom != 0 {
+        var zoomed = false
+        if adjustZoom, zoom != 0 {
             // 缩不回就先不挪：挪回原位就销账了，多出来的字号再也没人缩
             guard await windows.zoom(record.window, steps: -zoom) else { return await stuckOrGone(record, from: ledger, "缩不回字号") }
             record.zoom = 0
             write(record, to: ledger)
+            zoomed = true
         }
         // 在屏上被点成了全屏（手机上点了绿色按钮，桌面模式的资源库在全屏空间里也打得开）：全屏的窗口不吃挪动，
         // 先退出全屏再放回，原来全屏的放回后再进
@@ -174,10 +180,10 @@ final class DeskCore {
         } else if restoringState, record.wasMinimized {
             await windows.setMinimized(record.window, true)
         }
-        settle(ledger)
+        if settleLedger { settle(ledger) }
         if got.matches(target) {
             let restored = !restoringState ? "" : record.wasFullScreen ? "并恢复全屏" : record.wasMinimized ? "并最小化" : ""
-            Log.info("\(record.label) 已放回原位\(restored)\(zoom != 0 ? "，字号缩回 \(zoom) 级" : "")")
+            Log.info("\(record.label) 已放回原位\(restored)\(zoomed ? "，字号缩回 \(zoom) 级" : "")")
         } else {
             Log.warn("\(record.label) 放回没对上：目标 \(target.short)，实际 \(got.short)")
         }

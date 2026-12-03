@@ -1,5 +1,6 @@
 // 触摸模式的屏：屏上盖着 App 资源库，一次放一个窗口，铺满整块屏、放大字号；屏用哪一档（ScreenFit）跟着屏上显示的东西走，
-// 露着列表是基准宽度，放着窗口是那个窗口要的一档。一块屏一份还原账（placed/<屏 id>.json），放下一个窗口前先把上次没放回去的放回去
+// 露着列表是基准宽度，放着窗口是那个窗口要的一档。一块屏一份还原账（placed/<屏 id>.json），放下一个窗口前先把上次没放回去的放回去。
+// 资源库里点另一个窗口：先放回现在这个，新的铺上再收列表，中途不把资源库拉回来
 import CoreGraphics
 import Foundation
 
@@ -17,8 +18,13 @@ final class TouchDesk: Desk {
     private var view = DeskState.Touch() {
         didSet { core.mode = .touch(view) }
     }
+    /// 正在换成下一个窗口：上一个已经放回原位、账也销了，但先别报「屏上没窗口」。
+    /// 没放窗口时资源库总在最前面，报空就会先跳回资源库再进新会话
+    private var holdOutgoing = false
     private var placement: Placement? {
         didSet {
+            if placement != nil { holdOutgoing = false }
+            guard !holdOutgoing else { return }
             view.placed = placement.map { DeskState.Placed(window: $0.window, zoom: $0.record.zoom) }
             if placement?.window.key != oldValue?.window.key { view.closeButton = nil }
         }
@@ -55,10 +61,13 @@ final class TouchDesk: Desk {
             await reveal()
             return
         }
-        guard let look = await clearScreen(for: window),
-              var next = await recordPlacement(window, look: look, zoom: zoom, from: handover),
-              let got = await land(&next) else { return }
-        let was = look.fullScreen ? "（原来全屏）" : look.minimized ? "（原来最小化）" : ""
+        guard let prepared = await clearScreen(for: window) else { return }
+        guard var next = await recordPlacement(window, look: prepared.look, zoom: zoom, from: handover, carriedZoom: prepared.carriedZoom) else {
+            await abortPrepared(shared: prepared.shared)
+            return
+        }
+        guard let got = await land(&next) else { return }
+        let was = prepared.look.fullScreen ? "（原来全屏）" : prepared.look.minimized ? "（原来最小化）" : ""
         let took = String(format: "%.1f", timeline.now - started)
         let fill = describeFill(got, in: screens.windowArea(id, withHomeBar: true), width: screens.width(id) ?? next.width)
         Log.info("\(window.label) 放上屏 #\(display)（\(took)s）：原位 \(next.record.original.short)\(was)，\(fill)")
@@ -72,34 +81,95 @@ final class TouchDesk: Desk {
         await changeZoom(by: steps)
     }
 
+    /// 腾出屏之后、新账写上之前的交接：要放的窗口此刻的样子，和上一个窗口留下来的字号。
+    /// shared 非空：上一个只挪回了原位、账还在，新账没写上就按它把字号缩回
+    private struct Prepared {
+        var look: WindowLook
+        var carriedZoom: Int?
+        var shared: Placement?
+    }
+
     /// 放窗口第一段，腾出屏：先确认要放的窗口够得着，再放回屏上现在那个、上次没放回去的那个。
     /// 点到刚关掉的卡片，不能先把现在的拆了、两头落空；放回不了（App 卡住）就不放：两个窗口会叠在屏上，还原记录也只记得住一个。
-    /// 成了交回要放的窗口此刻的样子（放回别的窗口可能动到它，重新读）
-    private func clearScreen(for window: WindowInfo) async -> WindowLook? {
+    /// 放回去了也不把资源库拉回来：新窗口铺上再收。成了交回要放的窗口此刻的样子（放回别的窗口可能动到它，重新读）
+    private func clearScreen(for window: WindowInfo) async -> Prepared? {
         guard await core.reach(window) != nil else { return nil }
-        if let p = placement, await !returnToOriginal(p) {
-            Log.warn("\(p.window.label) 放不回去，先不换成 \(window.label)")
-            setNotice(.windowUnresponsive(app: p.window.app))
-            return nil
+        var carriedZoom: Int?
+        var shared: Placement?
+        if let p = placement {
+            if Self.sharesZoom(p.window, window), p.record.zoom != 0 {
+                // 字号在工作区或整个 App 里：先缩小再放大会打在同一份上。只挪走，级数等新账接着记；新账没写成，这份还在
+                guard await core.putBack(p.record, from: ledger, adjustZoom: false, settleLedger: false) == nil else {
+                    Log.warn("\(p.window.label) 放不回去，先不换成 \(window.label)")
+                    setNotice(.windowUnresponsive(app: p.window.app))
+                    return nil
+                }
+                if ledger.pending() != nil {
+                    Log.info("\(p.window.label) 和 \(window.label) 共用字号，只挪位置")
+                    carriedZoom = p.record.zoom
+                    shared = p
+                } else {
+                    holdOutgoing = true
+                    placement = nil
+                }
+            } else if await !returnToOriginal(p, showingList: false) {
+                Log.warn("\(p.window.label) 放不回去，先不换成 \(window.label)")
+                setNotice(.windowUnresponsive(app: p.window.app))
+                return nil
+            }
         }
-        if let stuck = await putBackLeftover() {
+        if placement == nil, let stuck = await putBackLeftover() {
             Log.warn("\(stuck.label) 还放不回去，先不放 \(window.label)")
             setNotice(.windowUnresponsive(app: stuck.app))
+            dropOutgoing()
             return nil
         }
-        return await core.reach(window)
+        guard let look = await core.reach(window) else {
+            await abortPrepared(shared: shared)
+            return nil
+        }
+        return Prepared(look: look, carriedZoom: carriedZoom, shared: shared)
+    }
+
+    /// 字号存在工作区或整个 App 里，换它自己的另一个窗口不用缩回再放大
+    private static func sharesZoom(_ current: WindowInfo, _ next: WindowInfo) -> Bool {
+        guard let id = current.bundleID, id == next.bundleID, let scope = ZoomBook.scope(of: id) else { return false }
+        switch scope {
+        case .workspace, .app: return true
+        case .liveWindow, .restoredWindow: return false
+        }
+    }
+
+    /// 新窗口没放上：上一个已经不在屏上。共用字号的按账缩回；已经销账的回到资源库
+    private func abortPrepared(shared: Placement?) async {
+        if let shared {
+            if await !returnToOriginal(shared) { view.listVisible = true }
+            return
+        }
+        dropOutgoing()
+    }
+
+    /// 换窗口没换成，而且上一个的账已经销了：不能再显示它，回到资源库
+    private func dropOutgoing() {
+        guard holdOutgoing else { return }
+        holdOutgoing = false
+        view.placed = nil
+        view.closeButton = nil
+        view.listVisible = true
     }
 
     /// 放窗口第二段，先记账再动手：还原记录取跟过来的（转屏）、留下的账（它回来了：屏上关掉又在手机上重开，
     /// 原位还是当初的，字号按带回来的算），都没有就按此刻的样子新记。全屏的窗口这时读到的是全屏的位置，
     /// 崩溃后按它放回再恢复全屏也对；退出全屏后再按平时的位置改记。账写不进去就不动窗口
-    private func recordPlacement(_ window: WindowInfo, look: WindowLook, zoom: Bool, from handover: Handover?) async -> Placement? {
+    private func recordPlacement(_ window: WindowInfo, look: WindowLook, zoom: Bool, from handover: Handover?, carriedZoom: Int? = nil) async -> Placement? {
         let inherited = handover?.record
         let known = Set(await windows.shownWindows(of: window.key.pid).map(\.key)).subtracting([window.key])
         let owed = inherited == nil ? env.leftBehind.owed(by: window, frame: look.frame) : nil
-        let record = inherited ?? owed?.record ?? PlacedRecord(
+        // 共用的字号以上一个窗口此刻的级数为准。留下的账、转过来的账记的是它们离开时的级数，按差额再放一次就会放重
+        var record = inherited ?? owed?.record ?? PlacedRecord(
             window: window.key, app: window.app, label: window.label, original: env.originalFrame(look.frame),
             wasFullScreen: look.fullScreen, wasMinimized: look.minimized, bundleID: window.bundleID, title: window.title)
+        if let carriedZoom { record.zoom = carriedZoom }
         var next = Placement(window: window, record: record, width: screenFit.baseWidth, known: known, asking: !zoom)
         guard write(next.record) else {
             setNotice(.recordUnwritable)
@@ -122,7 +192,7 @@ final class TouchDesk: Desk {
         return next
     }
 
-    /// 放窗口第三段，铺上屏：先按基准宽度铺，App 卡在自己的最小尺寸上时换档再铺；这时列表还盖着（「正在打开」）。
+    /// 放窗口第三段，铺上屏：先按基准宽度铺，App 卡在自己的最小尺寸上时换档再铺；这时列表还盖着，手机上看不到窗口被挪。
     /// 铺不上就按账放回去、露出列表，交回 nil
     private func land(_ next: inout Placement) async -> CGRect? {
         placement = next
@@ -131,7 +201,8 @@ final class TouchDesk: Desk {
             Log.warn("\(next.window.label) 挪不上屏（\(DeskCore.reason(notice, gone: "刚关了"))），放回去")
             placement = nil
             await core.putBack(next.record, from: ledger)
-            // 露着列表：屏可能停在铺的中途换过的那一档
+            // 露着列表：屏可能停在铺的中途换过的那一档。换窗口时上一段没把列表拉回来，这里补上
+            view.listVisible = true
             await matchWidth()
             setNotice(notice)
             return nil
@@ -270,15 +341,21 @@ final class TouchDesk: Desk {
         return await returnToOriginal(p, restoringState: restoringState)
     }
 
-    private func returnToOriginal(_ p: Placement, restoringState: Bool = true) async -> Bool {
+    private func returnToOriginal(_ p: Placement, restoringState: Bool = true, showingList: Bool = true) async -> Bool {
         if let left = await core.putBack(p.record, from: ledger, restoringState: restoringState) {
             var p = p
             p.record = left
             placement = p
             return false
         }
-        placement = nil
-        view.listVisible = true
+        if showingList {
+            placement = nil
+            view.listVisible = true
+        } else {
+            // 马上铺下一个：先留着「屏上有窗口」，否则列表会被拉到前面
+            holdOutgoing = true
+            placement = nil
+        }
         return true
     }
 
@@ -296,8 +373,8 @@ final class TouchDesk: Desk {
 
     func vacate() async {
         await returnAll()
-        placement = nil
-        view.listVisible = true
+        // 放回去的 returnAll 已经清了 placement。放不回去的留着：清场按 held 跳过，不当成用户自己开的窗口挪去主屏居中
+        if placement == nil { view.listVisible = true }
         setNotice(nil)
     }
 

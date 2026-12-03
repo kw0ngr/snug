@@ -100,8 +100,11 @@ public enum DeskNotice: Equatable, Sendable {
 public enum DeskWork: Equatable, Sendable {
     /// 正在打开这个 App（启动、唤回或新建窗口），等新窗口出来；出来了转成 placing
     case opening(AppInfo)
-    /// 正在把这个窗口放上来（换窗口时含放回原来那个），窗口挪好就转成 zooming
+    /// 正在把这个窗口放上来（换窗口时含放回原来那个），窗口挪好就转成 zooming。
+    /// 打开 App、回到屏上的窗口时用：整屏写「正在打开」
     case placing(WindowInfo)
+    /// 资源库里点了这个窗口。做的事和 placing 一样，但列表留在点下去的地方，铺好再收，不整屏换成「正在打开」
+    case choosing(WindowInfo)
     case puttingBack
     case zooming
     /// 正在把屏换成新型号的比例

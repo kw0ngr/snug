@@ -126,7 +126,7 @@ struct DeskFitTests {
         #expect(!rig.journal.all.contains("width 101 620"))
     }
 
-    @Test("正在放窗口时换：不冲掉「正在打开」，放完轮到换比例时才写「正在调整」")
+    @Test("正在换窗口时改比例：不冲掉正在做的事，放完轮到换比例时才写「正在调整」")
     func whileBusy() async throws {
         let rig = try Rig()
         await rig.ready()
@@ -134,7 +134,7 @@ struct DeskFitTests {
         rig.desk.onChange = { works.append($0.work) }
         rig.desk.pull(finder)
         rig.desk.setFit(iPhone8)
-        #expect(rig.desk.state.work == .placing(finder))
+        #expect(rig.desk.state.work == .choosing(finder))
         await rig.desk.idle()
         #expect(works.contains(.reshaping))
         #expect(rig.desk.state.work == nil)

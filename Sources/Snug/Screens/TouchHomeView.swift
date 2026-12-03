@@ -10,7 +10,8 @@
 // - 搜索：见 TouchSearchPage
 // - 屏幕设置：模式、型号、分辨率、取消主屏、退出此屏幕，见 TouchScreenPage；两种模式的对照、型号、分辨率从它进，
 //   见 TouchModesPage、TouchModelPage、TouchResolutionPage
-// - 正在打开、正在放、正在调整屏幕（换型号、改分辨率）、正在切换模式、正在退出：整屏讲明是哪个 App、哪个窗口、哪台设备；
+// - 正在打开、正在放、正在调整屏幕（换型号、改分辨率）、正在切换模式、正在退出：整屏讲明是哪个 App、哪个窗口、哪台设备。
+//   资源库里点一个已有窗口不盖这层，窗口铺好直接露出来；
 //   出了问题：页眉里写明出了什么事、怎么办
 // 每次回到列表、每次出了问题都从最上面看起。文字只用短词，图标全用 SF Symbols
 import AppKit
@@ -495,6 +496,9 @@ private struct BusyView: View {
             case .placing(let window):
                 (art, title, subtitle, status) = (.icon(catalog.icon(for: window)), window.app,
                                                   window.title.isEmpty ? nil : window.title, "正在打开")
+            case .choosing:
+                // 点的就是这个窗口：列表留在原地，铺好再收。盖上「正在打开」就是先跳回 App 菜单再进会话
+                return nil
             case .reshaping:
                 (art, title, subtitle, status) = (.symbol(screen?.symbol ?? "iphone"), screen?.device.displayName ?? "",
                                                   screen?.sizeText, "正在调整屏幕")

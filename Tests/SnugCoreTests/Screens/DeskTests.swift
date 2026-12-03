@@ -70,6 +70,122 @@ struct DeskTests {
         #expect(rig.record?.window == finder.key)
     }
 
+    @Test("换窗口：不把资源库拉回来，屏上一直算着有窗口，结束在新窗口上")
+    func switchDoesNotOpenLibrary() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        var returned = false
+        rig.desk.onChange = { state in
+            if state.listVisible || state.placed == nil { returned = true }
+        }
+        await rig.pull(finder)
+        #expect(!returned)
+        #expect(rig.desk.state.listVisible == false)
+        #expect(rig.desk.state.placed?.window == finder)
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(finder.key)?.frame == phoneArea)
+    }
+
+    @Test("已经在资源库里点另一个窗口：中途不出现没放窗口的空列表，铺好才收起")
+    func switchFromLibraryStaysOnAWindow() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.desk.showList()
+        await rig.desk.idle()
+        var emptied = false
+        rig.desk.onChange = { if $0.placed == nil { emptied = true } }
+        await rig.pull(finder)
+        #expect(!emptied)
+        #expect(rig.desk.state.listVisible == false)
+        #expect(rig.desk.state.placed?.window == finder)
+    }
+
+    @Test("字号按工作区或整个 App 记：换它自己的另一个窗口不先缩小再放大，级数记在新窗口上")
+    func switchKeepsSharedZoom() async throws {
+        let rig = try Rig()
+        let cursor = WindowInfo(key: WindowKey(pid: 40, id: 70), app: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", title: "snug")
+        let other = WindowInfo(key: WindowKey(pid: 40, id: 71), app: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", title: "notes")
+        let home = CGRect(x: 80, y: 90, width: 1100, height: 700)
+        let otherHome = CGRect(x: 120, y: 140, width: 900, height: 600)
+        rig.windows.add(cursor.key, frame: home, info: cursor)
+        rig.windows.add(other.key, frame: otherHome, info: other)
+        await rig.ready()
+        await rig.pull(cursor)
+        rig.journal.clear()
+        var returned = false
+        rig.desk.onChange = { if $0.listVisible || $0.placed == nil { returned = true } }
+        await rig.pull(other)
+        #expect(!returned)
+        #expect(rig.journal.all == ["move 70 \(home.short) ✎", "move 71 \(phoneArea.short) ✎", "focus 71"])
+        #expect(rig.windows.window(cursor.key)?.frame == home)
+        #expect(rig.windows.window(cursor.key)?.zoom == 2)
+        #expect(rig.windows.window(other.key)?.frame == phoneArea)
+        #expect(rig.record?.window == other.key)
+        #expect(rig.record?.zoom == 2)
+        #expect(rig.desk.state.placed?.zoom == 2)
+        rig.journal.clear()
+        rig.desk.putBack()
+        await rig.desk.idle()
+        #expect(rig.journal.all == ["zoom 71 -2 ✎", "move 71 \(otherHome.short) ✎"])
+        #expect(rig.record == nil)
+
+        let zed = try Rig()
+        let one = WindowInfo(key: WindowKey(pid: 41, id: 72), app: "Zed", bundleID: "dev.zed.Zed", title: "main.rs")
+        let two = WindowInfo(key: WindowKey(pid: 41, id: 73), app: "Zed", bundleID: "dev.zed.Zed", title: "lib.rs")
+        zed.windows.add(one.key, frame: home, info: one)
+        zed.windows.add(two.key, frame: otherHome, info: two)
+        await zed.ready()
+        await zed.pull(one)
+        zed.journal.clear()
+        await zed.pull(two)
+        #expect(!zed.journal.all.contains { $0.hasPrefix("zoom") })
+        #expect(zed.record?.zoom == 2)
+        #expect(zed.windows.window(one.key)?.frame == home)
+    }
+
+    @Test("字号按窗口记：换同一个 App 的另一个窗口仍先缩回再放大")
+    func switchPerWindowStillZooms() async throws {
+        let rig = try Rig()
+        let other = WindowInfo(key: WindowKey(pid: ghostty.key.pid, id: 70), app: ghostty.app, bundleID: ghostty.bundleID, title: "~/other")
+        let otherHome = CGRect(x: 150, y: 160, width: 1000, height: 700)
+        rig.windows.add(other.key, frame: otherHome, info: other)
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.journal.clear()
+        await rig.pull(other)
+        #expect(rig.journal.all == [
+            "zoom 7 -2 ✎", "move 7 \(ghosttyHome.short) ✎",
+            "move 70 \(phoneArea.short) ✎", "focus 70", "zoom 70 +2 ✎",
+        ])
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.windows.window(other.key)?.zoom == 2)
+        #expect(rig.record?.zoom == 2)
+    }
+
+    @Test("共用字号的窗口挪不走：不缩字号，仍算放着原来那个")
+    func sharedSwitchBlockedKeepsZoom() async throws {
+        let rig = try Rig()
+        let cursor = WindowInfo(key: WindowKey(pid: 40, id: 70), app: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", title: "snug")
+        let other = WindowInfo(key: WindowKey(pid: 40, id: 71), app: "Cursor", bundleID: "com.todesktop.230313mzl4w4u92", title: "notes")
+        let home = CGRect(x: 80, y: 90, width: 1100, height: 700)
+        rig.windows.add(cursor.key, frame: home, info: cursor)
+        rig.windows.add(other.key, frame: home.offsetBy(dx: 40, dy: 40), info: other)
+        await rig.ready()
+        await rig.pull(cursor)
+        rig.journal.clear()
+        rig.windows.blockMoves()
+        await rig.pull(other)
+        #expect(rig.journal.all.isEmpty)
+        #expect(rig.desk.state.placed?.window == cursor)
+        #expect(rig.desk.state.placed?.zoom == 2)
+        #expect(rig.record?.zoom == 2)
+        #expect(rig.windows.window(cursor.key)?.zoom == 2)
+        #expect(rig.windows.window(cursor.key)?.frame == phoneArea)
+        #expect(rig.desk.state.notice == .windowUnresponsive(app: "Cursor"))
+    }
+
     @Test("原来全屏的窗口：先记账再退出全屏，原位改记成退出全屏后的平时位置；放回时回到那里再进全屏")
     func fullScreenWindow() async throws {
         let rig = try Rig()
@@ -89,7 +205,7 @@ struct DeskTests {
         #expect(rig.desk.state.listVisible)
     }
 
-    @Test("放的过程讲得清：先是「正在放」（带着是哪个窗口），挪好转成调字号，做完回到空闲")
+    @Test("放的过程讲得清：先是正在换上这个窗口，挪好转成调字号，做完回到空闲")
     func workDuringPull() async throws {
         let rig = try Rig()
         await rig.ready()
@@ -98,7 +214,7 @@ struct DeskTests {
             if works.last != .some(state.work) { works.append(state.work) }
         }
         await rig.pull(ghostty)
-        #expect(works == [.placing(ghostty), .zooming, nil])
+        #expect(works == [.choosing(ghostty), .zooming, nil])
     }
 
     @Test("还原时 App 卡住：窗口留在手机屏上照旧算放着（字号按缩回了的算），提示无响应、记录留着；好了再点能放回")
@@ -292,6 +408,86 @@ struct DeskTests {
         #expect(rig.record == nil)
         #expect(rig.desk.state.screen == .off)
         #expect(rig.desk.state.placed == nil)
+    }
+
+    /// 断连时字号缩不回：窗口还停在手机屏的尺寸上，账留着
+    private func parkedGhostty() async throws -> Rig {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(ghostty)
+        rig.windows.blockZoom()
+        rig.timeline.advance(10)
+        rig.desk.setWanted(false)
+        await rig.desk.idle()
+        #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        #expect(rig.record?.zoom == 2)
+        return rig
+    }
+
+    @Test("断连时字号缩不回、窗口还是手机尺寸：之后再试，放回原位并缩回字号")
+    func repayZoomAndFrame() async throws {
+        let rig = try await parkedGhostty()
+        // 撤屏后系统把它甩到主屏，大小还是手机那一档
+        rig.windows.setFrame(ghostty.key, CGRect(x: 50, y: 60, width: phoneArea.width, height: phoneArea.height))
+        rig.windows.blockZoom(false)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.record == nil)
+    }
+
+    @Test("放不回去时隔一会儿再试，不在退避期内连着试")
+    func repayWaitsOutBackoff() async throws {
+        let rig = try await parkedGhostty()
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        rig.windows.blockZoom(false)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.zoom == 2)
+        #expect(rig.windows.window(ghostty.key)?.frame == phoneArea)
+        rig.timeline.advance(DeskSet.repayBackoff)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.record == nil)
+    }
+
+    @Test("显示器醒了：不等退避，马上把字号和窗口放回去")
+    func repayWhenDisplayWakes() async throws {
+        let rig = try await parkedGhostty()
+        rig.set.repayPending()
+        await rig.set.idle()
+        rig.windows.blockZoom(false)
+        rig.timeline.advance(1)
+        rig.set.displaysChanged()
+        await rig.set.idle()
+        #expect(rig.windows.window(ghostty.key)?.frame == ghosttyHome)
+        #expect(rig.windows.window(ghostty.key)?.zoom == 0)
+        #expect(rig.record == nil)
+    }
+
+    @Test("没调字号的窗口断连时挪不动：之后再试，大小放回原位")
+    func repayUnzoomedWindowSize() async throws {
+        let rig = try Rig()
+        await rig.ready()
+        await rig.pull(finder)
+        rig.windows.blockMoves()
+        rig.timeline.advance(10)
+        rig.desk.setWanted(false)
+        await rig.desk.idle()
+        #expect(rig.windows.window(finder.key)?.frame == phoneArea)
+        #expect(rig.windows.window(finder.key)?.zoom == 0)
+        #expect(rig.record?.window == finder.key)
+        rig.windows.blockMoves(false)
+        rig.set.repayPending()
+        await rig.set.idle()
+        #expect(rig.windows.window(finder.key)?.frame == finderHome)
+        #expect(rig.record == nil)
     }
 
     @Test("退出：shutdown 做完收尾才返回")
